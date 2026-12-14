@@ -2,15 +2,19 @@ package com.questhelper.helpers.mischelpers.farmruns;
 
 import com.questhelper.MockedTest;
 import com.questhelper.QuestHelperConfig;
+import com.questhelper.panel.TopLevelPanelDetails;
+import com.questhelper.steps.widget.SpellWidgetHighlight;
 import net.runelite.api.Skill;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.gameval.ItemID;
 import net.runelite.client.plugins.timetracking.farming.CompostState;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
 import java.lang.reflect.Field;
 import java.util.HashMap;
 import java.util.Map;
+
 import static com.questhelper.helpers.mischelpers.farmruns.TreeRunOptions.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -200,7 +204,10 @@ class TreeRunTest extends MockedTest
 		values.put(PREFIX + "Rake", Rake.SKIP.name());
 		run.onGameTick(new GameTick());
 		assertFalse(run.rake.shouldDisplayText(client));
-		assertFalse(run.getItemRequirements().contains(run.rake));
+		var sidebar = run.getItemRequirements();
+		values.put(PREFIX + "Rake", Rake.BRING.name());
+		run.onGameTick(new GameTick());
+		assertTrue(sidebar.stream().anyMatch(item -> item == run.rake && item.shouldDisplayText(client)));
 	}
 
 	@Test
@@ -278,6 +285,33 @@ class TreeRunTest extends MockedTest
 		assertEquals(0, run.allCalquatSaplings.getQuantity());
 		assertTrue(run.taiBwoWannaiStates.getIsGrowing().check(client));
 	}
+
+	@Test
+	void clearingAPatchDoesNotOverwriteRuneLiteCompostData()
+	{
+		FarmingPatch patch = lumbridge();
+		when(prediction.predictPatch(patch)).thenReturn(CropState.EMPTY);
+		run.onGameTick(new GameTick());
+		verify(configManager, never()).unsetRSProfileConfiguration(eq("timetracking"), anyString());
+		verify(configManager, never()).setRSProfileConfiguration(eq("timetracking"), anyString(), any());
+	}
+
+	@Test
+	void higherTierCompostSatisfiesTheSelectedTreatment()
+	{
+		FarmingPatch patch = lumbridge();
+		values.put(PREFIX + "CompostType", CompostType.SUPERCOMPOST.name());
+		when(prediction.predictPatch(patch)).thenReturn(CropState.EMPTY);
+		run.onGameTick(new GameTick());
+		when(prediction.predictPatch(patch)).thenReturn(CropState.GROWING);
+		when(configManager.getRSProfileConfiguration("timetracking", patch.configKey() + ".compost", CompostState.class))
+			.thenReturn(CompostState.COMPOST, CompostState.ULTRACOMPOST);
+		run.onGameTick(new GameTick());
+		assertFalse(run.lumbridgeStates.getIsGrowing().check(client));
+		run.onGameTick(new GameTick());
+		assertTrue(run.lumbridgeStates.getIsGrowing().check(client));
+	}
+
 	private net.runelite.api.Player placePlayer(net.runelite.api.coords.WorldPoint point)
 	{
 		net.runelite.api.Player player = mock(net.runelite.api.Player.class);
@@ -399,5 +433,142 @@ class TreeRunTest extends MockedTest
 		run.onGameTick(new GameTick());
 		assertTrue(run.kastoriFruitTreePatchPlant.getTeleport().isEmpty());
 		assertTrue(run.kastoriFruitTreePatchPlant.getText().stream().anyMatch(t -> t.contains("no house teleport needed")));
+	}
+
+	@Test
+	void noEligiblePatchesHidesBothRunAndWaitPanels()
+	{
+		values.put("treeSaplings", "NONE");
+		values.put(Category.FRUIT.key(), Inclusion.SKIP.name());
+		values.put("hardwoodTreeSaplings", "NONE");
+		when(client.getRealSkillLevel(Skill.FARMING)).thenReturn(71);
+		when(client.getBoostedSkillLevel(Skill.FARMING)).thenReturn(71);
+		run.onGameTick(new GameTick());
+
+		assertFalse(run.anyAvailablePatches.check(client));
+		assertFalse(run.allGrowing.check(client));
+		assertTrue(run.getPanels().stream().allMatch(panel -> panel.getHideCondition().check(client)));
+		values.put(Category.FRUIT.key(), Inclusion.INCLUDE.name());
+		when(prediction.predictPatch(any(FarmingPatch.class))).thenReturn(CropState.GROWING);
+		run.onGameTick(new GameTick());
+		assertTrue(run.anyAvailablePatches.check(client));
+		assertTrue(run.allGrowing.check(client));
+	}
+
+	@Test
+	void fossilIslandChildrenRespectBothCategorySelectors()
+	{
+		TopLevelPanelDetails sidebar = (TopLevelPanelDetails) run.getPanels().get(1);
+		TopLevelPanelDetails fossil = (TopLevelPanelDetails) sidebar.getPanelDetails().stream()
+			.filter(panel -> panel.getHeader().equals("Fossil Island")).findFirst().orElseThrow();
+		values.put("hardwoodTreeSaplings", "NONE");
+		run.onGameTick(new GameTick());
+		assertTrue(fossil.getHideCondition().check(client));
+		assertTrue(fossil.getPanelDetails().stream().allMatch(panel -> panel.getHideCondition().check(client)));
+		assertEquals(0, run.allHardwoodSaplings.getQuantity());
+
+		values.put("hardwoodTreeSaplings", "TEAK");
+		values.put(Category.HARDWOOD.key(), Inclusion.SKIP.name());
+		run.onGameTick(new GameTick());
+		assertFalse(run.westHardwoodStates.canAccess(client));
+		assertTrue(fossil.getPanelDetails().stream().allMatch(panel -> panel.getHideCondition().check(client)));
+		assertEquals(0, run.allHardwoodSaplings.getQuantity());
+	}
+
+	@Test
+	void plannedWalksDoNotSendThePlayerBackToTheirArrivalPoint()
+	{
+		values.put(Destination.FALADOR.key(), Travel.POH_NEXUS.name());
+		placePlayer(run.faladorTreePatchPlant.getDefinedPoint().getWorldPoint());
+		run.onGameTick(new GameTick());
+		assertTrue(run.taverleyTreePatchCheckHealth.getTeleport().isEmpty());
+		assertFalse(run.taverleyTreePatchCheckHealth.getText().toString().contains("POH nexus"));
+	}
+
+	@Test
+	void changingProtectionWithoutAnEventRefreshesCompostText()
+	{
+		assertTrue(run.lumbridgeTreePatchPlant.getText().toString().contains("After planting"));
+		values.put("payOrCompostTree", "PAY");
+		run.onGameTick(new GameTick());
+		assertFalse(run.lumbridgeTreePatchPlant.getText().toString().contains("After planting"));
+		assertFalse(run.compost.shouldDisplayText(client));
+	}
+
+	@Test
+	void existingSidebarCanRevealNewlySelectedTravelItems()
+	{
+		var sidebar = run.getItemRecommended();
+		values.put(Destination.LUMBRIDGE.key(), Travel.POH_NEXUS.name());
+		run.onGameTick(new GameTick());
+		assertTrue(sidebar.stream().anyMatch(item -> item.getId() == ItemID.POH_TABLET_TELEPORTTOHOUSE
+			&& item.shouldDisplayText(client)));
+		assertFalse(sidebar.stream().anyMatch(item -> item.getId() == ItemID.POH_TABLET_LUMBRIDGETELEPORT
+			&& item.shouldDisplayText(client)));
+	}
+
+	@Test
+	void directSpellHighlightsFollowTheSelectedRoute()
+	{
+		var step = run.lumbridgeTreePatchCheckHealth;
+		assertEquals(2, step.getWidgetsToHighlight().stream().filter(SpellWidgetHighlight.class::isInstance).count());
+		values.put(Destination.LUMBRIDGE.key(), Travel.POH_NEXUS.name());
+		run.onGameTick(new GameTick());
+		assertFalse(step.getWidgetsToHighlight().stream().anyMatch(SpellWidgetHighlight.class::isInstance));
+		values.put(Destination.LUMBRIDGE.key(), Travel.DIRECT_TELEPORT.name());
+		run.onGameTick(new GameTick());
+		assertEquals(2, step.getWidgetsToHighlight().stream().filter(SpellWidgetHighlight.class::isInstance).count());
+	}
+
+	@Test
+	void cutAndPayShowOnlyTheMatchingRemovalStepAndSupplies()
+	{
+		when(prediction.predictPatch(any(FarmingPatch.class))).thenReturn(CropState.GROWING);
+		when(prediction.predictPatch(lumbridge())).thenReturn(CropState.HARVESTABLE);
+		run.onGameTick(new GameTick());
+		assertFalse(run.lumbridgeTreePatchClear.getConditionToHide().check(client));
+		assertTrue(run.lumbridgeTreePatchCutDown.getConditionToHide().check(client));
+		assertEquals(200, run.coins.getQuantity());
+		assertFalse(run.axe.shouldDisplayText(client));
+
+		values.put("payOrCutTree", "DIG");
+		run.onGameTick(new GameTick());
+		assertTrue(run.lumbridgeTreePatchClear.getConditionToHide().check(client));
+		assertFalse(run.lumbridgeTreePatchCutDown.getConditionToHide().check(client));
+		assertEquals(0, run.coins.getQuantity());
+		assertTrue(run.axe.shouldDisplayText(client));
+		assertSame(run.lumbridgeTreePatchCutDown, run.lumbridgeStep.getStepsMap().entrySet().stream()
+			.filter(e -> e.getKey() != null && e.getKey().check(client)).findFirst().orElseThrow().getValue());
+	}
+
+	@Test
+	void indirectNexusJourneyShowsTheObservedKeyAndSelectedHouseSpell()
+	{
+		values.put(Destination.FALADOR.key(), Travel.POH_NEXUS.name());
+		values.put(PREFIX + "HouseEntry", HouseEntry.HOUSE_SPELL.name());
+		values.put("treeRunNexusHotkeys", "FALADOR=F3;");
+		run.onGameTick(new GameTick());
+		var step = run.taverleyTreePatchCheckHealth;
+		assertTrue(step.getText().toString().contains("press F3 for Falador"));
+		assertEquals(1, step.getWidgetsToHighlight().stream().filter(SpellWidgetHighlight.class::isInstance).count());
+
+		placePlayer(run.faladorTreePatchPlant.getDefinedPoint().getWorldPoint());
+		run.onGameTick(new GameTick());
+		assertFalse(step.getText().toString().contains("press F3"));
+		assertFalse(step.getWidgetsToHighlight().stream().anyMatch(SpellWidgetHighlight.class::isInstance));
+	}
+
+	@Test
+	void compostStepBelongsToThePlantingPanel()
+	{
+		when(prediction.predictPatch(lumbridge())).thenReturn(CropState.EMPTY);
+		run.onGameTick(new GameTick());
+		when(prediction.predictPatch(lumbridge())).thenReturn(CropState.GROWING);
+		run.onGameTick(new GameTick());
+		var next = run.lumbridgeStep.getStepsMap().entrySet().stream()
+			.filter(e -> e.getKey() != null && e.getKey().check(client)).findFirst().orElseThrow().getValue();
+		assertTrue(next.getText().toString().contains("Apply ultracompost"));
+		assertTrue(run.lumbridgeTreePatchPlant.getSubsteps().contains(next));
+		assertTrue(run.getPanels().get(1).contains(next));
 	}
 }

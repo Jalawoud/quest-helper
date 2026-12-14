@@ -6,10 +6,13 @@ import net.runelite.api.gameval.ItemID;
 import net.runelite.client.config.ConfigManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+
 import static com.questhelper.helpers.mischelpers.farmruns.TreeRunOptions.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -173,4 +176,15 @@ class TreeRunOptionsTest
 		assertEquals(1, count(options.travelItems(Arrays.asList(Destination.CATHERBY)), ItemID.POH_TABLET_TELEPORTTOHOUSE));
 	}
 
+	@Test
+	void reachingTaverleyStopsTheCatherbyRouteBeforeFalador()
+	{
+		values.put(Destination.CATHERBY.key(), Travel.WALK_FROM_TAVERLEY_ROCKS.name());
+		values.put(Destination.TAVERLEY.key(), Travel.WALK_FROM_FALADOR.name());
+		values.put(Destination.FALADOR.key(), Travel.POH_NEXUS.name());
+		assertTrue(options.travelItems(List.of(Destination.CATHERBY), Set.of(Destination.TAVERLEY)).isEmpty());
+		assertTrue(options.travelItems(List.of(Destination.CATHERBY), Set.of(Destination.CATHERBY)).isEmpty());
+		assertEquals(1, count(options.travelItems(List.of(Destination.CATHERBY, Destination.FALADOR),
+			Set.of(Destination.TAVERLEY)), ItemID.POH_TABLET_TELEPORTTOHOUSE));
+	}
 }
